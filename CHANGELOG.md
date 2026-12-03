@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.1](https://github.com/floydkim/adbdock/compare/v0.4.0...v0.4.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* slow wireless reconnects after the phone rejects the pairing ([#11](https://github.com/floydkim/adbdock/issues/11)) ([625ba70](https://github.com/floydkim/adbdock/commit/625ba70056fbe92efe509281a23918fb9ce73a23))
+
 ## [0.4.0](https://github.com/floydkim/adbdock/compare/v0.3.0...v0.4.0) (2026-10-25)
 
 

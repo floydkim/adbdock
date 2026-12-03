@@ -26,6 +26,7 @@ if (args[0] === 'devices') {
   console.log(`Successfully paired to ${args[1]} [guid=${state.pairGuid ?? 'adb-phone1-xyz'}]`);
 } else if (args[0] === 'connect') {
   if (state.connectFail) { console.error('connection refused'); process.exit(1); }
+  if (state.connectOutput) { console.log(state.connectOutput); process.exit(0); }
   if (state.connectDelay) await new Promise(resolve => setTimeout(resolve, state.connectDelay));
   const added = state.connectDevices?.[args[1]];
   if (added) {

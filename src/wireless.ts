@@ -6,7 +6,22 @@ import type { Config } from './store.js';
 import type { Problem } from './output.js';
 
 interface Service { name: string; endpoint: string }
-export type WirelessRetries = Map<string, { failures: number; next: number; endpoint: string }>;
+// A connect timeout may also print the bare form, so a rejection only slows retries instead of ending them.
+const REJECTED_RETRY_MS = 10 * 60_000;
+
+export type WirelessRetries = Map<string, { failures: number; next: number; endpoint: string; rejected?: boolean }>;
+
+// adb reports other connect failures as "failed to connect to '<endpoint>': <reason>". A TLS handshake the
+// phone rejects because it no longer trusts this computer's key ends with the bare endpoint instead.
+function pairingRejected(output: { stdout: string; stderr: string }): boolean {
+  return /^failed to connect to [^\s']+$/m.test(`${output.stdout}\n${output.stderr}`);
+}
+
+function rejectedProblem(d: { id: string; alias?: string }): Problem {
+  return { deviceId: d.id, code: 'WIRELESS_PAIRING_REJECTED',
+    message: `${d.alias ?? d.id}: The phone rejected this computer's ADB key. Pair again with adbdock pair; until it reconnects, the watcher retries this endpoint only every 10 minutes.`,
+    retryable: false };
+}
 
 export async function discoveredServices(type: '_adb-tls-connect._tcp' | '_adb-tls-pairing._tcp' = '_adb-tls-connect._tcp'): Promise<Service[]> {
   const output = await checkedAdb(['mdns', 'services']);
@@ -75,12 +90,17 @@ export async function reconnectKnown(config: Config, live: Device[], retries: Wi
     }
     const endpoint = candidates[0]!;
     const previous = retries.get(d.id);
+    // Frequent retries cannot restore a rejected pairing, so keep reporting it between the slow retries.
+    if (previous?.rejected && previous.endpoint === endpoint && previous.next > Date.now()) { errors.push(rejectedProblem(d)); continue; }
     if (previous?.endpoint === endpoint && previous.next > Date.now()) continue;
     attempted = true;
     const output = await adb(['connect', endpoint]);
     const failures = previous?.endpoint === endpoint ? previous.failures + 1 : 1;
     retries.set(d.id, { endpoint, failures, next: Date.now() + Math.min(30_000, interval * 2 ** Math.min(failures, 8)) });
-    if (output.exitCode !== 0 || !/^(already )?connected to /m.test(output.stdout)) {
+    if (pairingRejected(output)) {
+      retries.set(d.id, { endpoint, failures, next: Date.now() + REJECTED_RETRY_MS, rejected: true });
+      errors.push(rejectedProblem(d));
+    } else if (output.exitCode !== 0 || !/^(already )?connected to /m.test(output.stdout)) {
       errors.push({ deviceId: d.id, code: 'WIRELESS_CONNECT_FAILED',
         message: output.stderr.trim() || output.stdout.trim() || 'Wireless connection failed. Check pairing.', retryable: true });
     }

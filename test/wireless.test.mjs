@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
+import path from 'node:path';
 import test from 'node:test';
 import { setup } from './helpers.mjs';
 
@@ -103,6 +104,46 @@ test('a remembered wireless service reconnects using its new endpoint without Me
   assert.deepEqual((await app.calls()).find(c => c[0] === 'connect'), ['connect', '192.168.0.7:45678']);
   const output = await app.run('devices', '--json');
   assert.equal(JSON.parse(output.stdout).data[0].alias, 'pixel');
+});
+
+async function watchUntilConnects(t, app, count) {
+  t.after(() => app.run('watch', 'stop', '--json'));
+  assert.equal((await app.run('watch', '--background', '--interval', '100', '--json')).code, 0);
+  await waitFor(async () => (await app.calls()).filter(c => c[0] === 'connect').length >= count);
+}
+
+async function rejectedPhone(t) {
+  const serial = 'adb-phone1-xyz._adb-tls-connect._tcp';
+  const app = await setup(t, [{ serial, id: 'phone1', guid: 'phone1-xyz' }]);
+  await app.run('alias', serial, 'pixel');
+  await app.setState({ devices: [], mdns: 'adb-phone1-xyz _adb-tls-connect._tcp 192.168.0.7:45678',
+    connectOutput: 'failed to connect to 192.168.0.7:45678' });
+  return app;
+}
+
+test('the watcher holds off reconnecting for minutes when the phone rejects the pairing', async t => {
+  const app = await rejectedPhone(t);
+  await watchUntilConnects(t, app, 1);
+  await delay(1500);
+  assert.equal((await app.calls()).filter(c => c[0] === 'connect').length, 1);
+  const log = await readFile(path.join(app.env.ADBDOCK_HOME, 'watch.log'), 'utf8');
+  assert.match(log, /WIRELESS_PAIRING_REJECTED/);
+  assert.match(log, /Pair again with adbdock pair/);
+});
+
+test('a rejected phone is tried again once it advertises a new endpoint', async t => {
+  const app = await rejectedPhone(t);
+  await watchUntilConnects(t, app, 1);
+  const state = await app.state();
+  await app.setState({ ...state, mdns: 'adb-phone1-xyz _adb-tls-connect._tcp 192.168.0.7:45999', connectOutput: undefined,
+    connectDevices: { '192.168.0.7:45999': { serial: '192.168.0.7:45999', id: 'phone1', guid: 'phone1-xyz' } } });
+  await waitFor(async () => (await app.calls()).some(c => c[0] === 'connect' && c[1] === '192.168.0.7:45999'));
+});
+
+test('an unreachable phone is still retried', async t => {
+  const app = await rejectedPhone(t);
+  await app.setState({ ...(await app.state()), connectOutput: "failed to connect to '192.168.0.7:45678': No route to host" });
+  await watchUntilConnects(t, app, 2);
 });
 
 test('a known GUID can reconnect a device previously registered through USB', async t => {
